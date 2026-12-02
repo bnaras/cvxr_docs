@@ -55,6 +55,16 @@ needs far less memory. It requires S7 1.0.0 or later and scs 3.3.2 or later.
   LP with 8,000 dense constraints solves in 18% less time.
 * Problems with `geo_mean()` compile faster: on CVXR's benchmark problem
   (30 weights), a solve takes 57% less time and 67% less memory.
+* A `max_elemwise()` or `min_elemwise()` of known sign, such as `pos()` and
+  `neg()`, no longer adds a redundant sign constraint for each element, as in
+  CVXPY: `sum(pos(x))` with 5 elements now compiles to 15 rows instead of 20.
+* Testing whether a constant matrix is positive or negative semidefinite, as
+  `quad_form()` does, now tries CVXPY's cheap tests (Gershgorin disks, a
+  diagonal matrix) before an eigendecomposition: CVXPY's plasticity benchmark
+  (a 3000 x 3000 diagonal matrix) compiles in 0.06 s instead of 7 s.
+* Problems with many second-order, exponential or power cones compile faster:
+  CVXPY's tv_inpainting benchmark, with 261,121 second-order cones, compiles
+  in 8% less time.
 
 ## Problems with parameters
 
