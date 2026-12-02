@@ -5,11 +5,23 @@ categories: []
 tags: []
 params:
   mode: ignore
-  testdata_dir: test_data/1.9.3-1
+  testdata_dir: test_data/1.9.4
   data_dir: speed
 ---
 
+```{r, echo = FALSE, message = FALSE, eval = params$mode %in% c("test", "save")}
+library(here)
+testdata_dir  <- here("static", params$testdata_dir, params$data_dir)
+if (params$mode == "test") {
+    library(testthat)
+} else {
+    if (!dir.exists(testdata_dir)) dir.create(testdata_dir)
+}
+```
+
 ```{r prereqs, echo = FALSE, message = FALSE}
+library(CVXR)
+library(profvis)
 source(here::here("_check_status.R"))
 ```
 
@@ -24,21 +36,162 @@ the problem before sending it off to solvers. If the problem violates
 the rules of [Disciplined Convex Programming](../../reference/dcp.qmd) it is
 rejected.
 
-Therefore, it is generally slower than tailor-made solutions to a
-given problem.
+Both steps take time: compiling the problem, and solving it. This page
+takes one substantial problem, the efficient frontier of a portfolio
+of 1,000 assets, and solves it three ways. Profiling each with
+[profvis](https://cran.r-project.org/package=profvis) shows where the
+time goes, and what each change saves:
 
-## Recommended: Use DPP for Repeated Solves
+1. a new problem for every point of the frontier;
+2. one problem, compiled once, with the risk aversion a `Parameter`;
+3. the same, with the risk written through a factor model, which the
+   solver handles far faster.
 
-If you need to solve the same problem structure repeatedly with
-different data (e.g., tuning a regularization parameter, computing
-bootstrap confidence intervals), the recommended approach is
-**Disciplined Parametrized Programming (DPP)**. By using `Parameter`
-objects, `CVXR` compiles the problem once and caches the mapping from
-parameters to problem data. Subsequent solves skip re-compilation and
-can be significantly faster.
+## The Problem
 
-See the [DPP tutorial](../dpp/tutorial.qmd) for a detailed example
-showing roughly a 2x speed-up on a regularized least-squares problem.
+We choose portfolio weights $w \in {\mathbf R}^n$, long only and fully
+invested, to trade expected return against risk [@Markowitz:1952]:
+$$
+\begin{array}{ll}
+\underset{w}{\mbox{maximize}} & \mu^T w - \gamma\, w^T \Sigma w \\
+\mbox{subject to} & {\mathbf 1}^T w = 1, \quad w \geq 0,
+\end{array}
+$$
+where $\mu$ holds the expected returns, $\Sigma$ is the covariance of
+the returns, and $\gamma > 0$ is the risk aversion. Solving for a
+range of $\gamma$ traces the efficient frontier; the [portfolio
+optimization](../finance/portfolio-optimization.qmd) example does this
+for 10 assets.
+
+Here $n = 1000$, and $\Sigma$ comes from a factor model, as in
+`CVXPY`'s portfolio optimization example:
+$\Sigma = F \tilde\Sigma F^T + D$, where $F \in {\mathbf R}^{n \times m}$
+holds the loadings of the assets on $m = 20$ factors, $\tilde\Sigma$
+is the covariance of the factors, and $D$ is a diagonal matrix of
+idiosyncratic variances. We trace the frontier at 10 values of
+$\gamma$.
+
+```{r data}
+set.seed(1)
+n <- 1000   # assets
+m <- 20     # factors
+mu <- abs(rnorm(n))
+Sigma_tilde <- crossprod(matrix(rnorm(m * m), m, m))
+D <- runif(n, 0, 0.9)
+Fmat <- matrix(rnorm(n * m), n, m)
+Sigma <- Fmat %*% Sigma_tilde %*% t(Fmat) + diag(D)
+gammas <- 10^seq(-2, 3, length.out = 10)
+```
+
+## 1. A New Problem for Each $\gamma$
+
+The direct approach builds and solves a new problem for each value of
+$\gamma$. `profvis()` runs the code it profiles inside a function of
+its own, so the optimal values go, with `<<-`, into a vector created
+beforehand:
+
+```{r rebuild}
+obj_rebuild <- numeric(length(gammas))
+profvis({
+    for (i in seq_along(gammas)) {
+        w <- Variable(n)
+        prob <- Problem(Maximize(t(mu) %*% w - gammas[i] * quad_form(w, Sigma)),
+                        list(sum(w) == 1, w >= 0))
+        obj_rebuild[i] <<- psolve(prob, solver = "CLARABEL")
+    }
+})
+```
+
+In the flame graph, or in the _Data_ tab, the time under `psolve`
+splits in two. `solve_via_data` is the solver, Clarabel, at work. The
+rest is compilation, and much of it is spent in `is_dcp`: to accept
+`quad_form(w, Sigma)` as convex, `CVXR` must check that `Sigma` is
+positive semidefinite, which for a dense $1000 \times 1000$ matrix
+takes an eigendecomposition (`eigen`). Every new problem is compiled
+again, and checks `Sigma` again.
+
+## 2. Compile Once: $\gamma$ as a Parameter
+
+With $\gamma$ a `Parameter`, the problem is built once. It follows the
+rules of Disciplined Parametrized Programming (DPP), so `CVXR`
+compiles it at the first solve and keeps the result; every later
+solve only fills in the new value of $\gamma$. The [DPP
+tutorial](../dpp/tutorial.qmd) has more.
+
+```{r dpp-dense}
+w <- Variable(n)
+gamma <- Parameter(nonneg = TRUE)
+prob_dense <- Problem(Maximize(t(mu) %*% w - gamma * quad_form(w, Sigma)),
+                      list(sum(w) == 1, w >= 0))
+obj_dense <- numeric(length(gammas))
+profvis({
+    for (i in seq_along(gammas)) {
+        value(gamma) <- gammas[i]
+        obj_dense[i] <<- psolve(prob_dense, solver = "CLARABEL")
+    }
+})
+```
+
+Compilation now appears once, in the first `psolve`, and nearly all
+of the remaining time is Clarabel's. To go faster still, the solver's
+job must become easier.
+
+## 3. Formulation Matters: the Factor Model
+
+The solver receives $\Sigma$ as it is: a dense $1000 \times 1000$
+matrix, with half a million distinct entries. The factor model gives
+the same risk from far less data. With $f = F^T w$, the exposures of
+the portfolio to the factors,
+$$
+w^T \Sigma w = f^T \tilde\Sigma f + \sum_{i=1}^n D_{ii} w_i^2,
+$$
+so we add $f$ as a variable, with the constraint $f = F^T w$:
+
+```{r dpp-factor}
+w_f <- Variable(n)
+f <- Variable(m)
+gamma_f <- Parameter(nonneg = TRUE)
+risk_f <- quad_form(f, Sigma_tilde) + sum_squares(sqrt(D) * w_f)
+prob_factor <- Problem(Maximize(t(mu) %*% w_f - gamma_f * risk_f),
+                       list(sum(w_f) == 1, w_f >= 0, f == t(Fmat) %*% w_f))
+obj_factor <- numeric(length(gammas))
+profvis({
+    for (i in seq_along(gammas)) {
+        value(gamma_f) <- gammas[i]
+        obj_factor[i] <<- psolve(prob_factor, solver = "CLARABEL")
+    }
+})
+```
+
+The problem has 20 more variables and 20 more constraints, but its
+data are small and sparse: a $20 \times 20$ matrix, a diagonal, and
+the loadings. The whole frontier, its compilation included, now takes
+less time than a single solve of the dense problem.
+
+## Same Answer?
+
+The three ways solve the same problem, so they must agree: the first
+two exactly, as they hand the solver the same data, and the factor
+model to within the solver's tolerance.
+
+```{r same}
+all.equal(obj_rebuild, obj_dense)
+all.equal(obj_dense, obj_factor, tolerance = 1e-6)
+```
+
+```{r, echo = FALSE, eval = params$mode %in% c("test", "save")}
+if (params$mode == "save") {
+    saveRDS(list(obj_rebuild = obj_rebuild, obj_dense = obj_dense,
+                 obj_factor = obj_factor),
+            file = file.path(testdata_dir, "speed.RDS"))
+} else {
+    cat("Testthat Results: No output is good\n")
+    speed_results <- readRDS(file = file.path(testdata_dir, "speed.RDS"))
+    expect_equal(obj_rebuild, speed_results$obj_rebuild, tolerance = 1e-10)
+    expect_equal(obj_dense, speed_results$obj_dense, tolerance = 1e-10)
+    expect_equal(obj_factor, speed_results$obj_factor, tolerance = 1e-10)
+}
+```
 
 ## Large Parameters: the COO Backend {#coo-backend}
 
@@ -67,153 +220,30 @@ problem keeps the backend of its first compilation for a solver. See
 
 ## Advanced: Directly Calling the Solver
 
-If DPP is not sufficient for your performance needs, you can bypass
-the DSL entirely and call the solver directly. This avoids all
-overhead from `CVXR`'s compilation and DCP verification on each
-solve, but requires working with low-level solver data structures.
+`psolve()` takes three steps, which `CVXR` also offers one by one, as
+`CVXPY` does:
 
-`CVXR` provides a three-step public API for this, mirroring the
-`CVXPY` interface:
+1. `problem_data()` compiles the problem into the solver's data;
+2. `solve_via_data()` calls the solver on that data;
+3. `problem_unpack_results()` inverts the compilation and fills in
+   the values of the variables.
 
-1. `problem_data()` — compile the problem into solver-ready data
-2. `solve_via_data()` — call the solver on the compiled data
-3. `problem_unpack_results()` — invert the compilation chain and
-   populate variable values
+They let you inspect or change what the solver receives, or call the
+solver yourself. They do not skip the compilation: `problem_data()`
+compiles the problem as `psolve()` does. With a DPP problem, only the
+first compilation does the work; later calls fill in the current
+values of the parameters. For the factor model at $\gamma = 1$:
 
-::: {.callout-warning}
-We recommend checking DCP-compliance at least once (via
-`is_dcp(prob)`) before bypassing verification. _Not verifying
-DCP-compliance may result in garbage!_
-:::
-
-## An Example
-
-To understand the speed issues, let us consider the global warming
-data from the [Carbon Dioxide Information Analysis Center
-(CDIAC)](http://cdiac.ess-dive.lbl.gov/ftp/trends/temp/jonescru/)
-again. The data points are the annual temperature anomalies relative
-to the 1961--1990 mean. We will fit the nearly-isotonic approximation
-$\beta \in {\mathbf R}^m$ by solving
-
-$$
-\begin{array}{ll}
-\underset{\beta}{\mbox{Minimize}} & \frac{1}{2}\sum_{i=1}^m (y_i - \beta_i)^2 + \lambda \sum_{i=1}^{m-1}(\beta_i - \beta_{i+1})_+,
-\end{array}
-$$
-where $\lambda \geq 0$ is a penalty parameter and $x_+ =\max(x,0)$.
-
-This can be solved as follows.
-
-```{r}
-suppressMessages(suppressWarnings(library(CVXR)))
-data(cdiac)
-y <- cdiac$annual
-m <- length(y)
-lambda <- 0.44
-beta <- Variable(m)
-obj <- 0.5 * sum((y - beta)^2) + lambda * sum(pos(diff(beta)))
-prob <- Problem(Minimize(obj))
-soln <- psolve(prob, solver = "CLARABEL")
-check_solver_status(prob)
-betaHat <- value(beta)
-```
-
-This is the _recommended way_ to solve a problem. After solving, you
-can inspect timing via `solver_stats()`:
-
-```{r}
-stats <- solver_stats(prob)
-stats
-```
-
-The `SolverStats` object reports the solver's own wall-clock time,
-setup time, and iteration count.
-
-However, suppose we wished to construct bootstrap confidence intervals
-for the estimate using 100 resamples. It is clear that this
-computation time can quickly become limiting.
-
-Below, we show how one can get at the problem data and directly call a
-solver to get faster results.
-
-## Profile the Code
-
-Profiling a single fit to the model is useful to figure out where most
-of the time is spent.
-
-```{r}
-library(profvis)
-y <- cdiac$annual
-profvis({
-    beta <- Variable(m)
-    obj <- Minimize(0.5 * sum((y - beta)^2) + lambda * sum(pos(diff(beta))))
-    prob <- Problem(obj)
-    soln <- psolve(prob, solver = "CLARABEL")
-    check_solver_status(prob)
-    betaHat <- value(beta)
-})
-```
-
-It is especially instructive to click on the _data_ tab and open up
-the tree for `psolve` to see the sequence of calls and cumulative time
-used.
-
-## Directly Calling the Solver
-
-We are mathematically certain that the above is convex and so we can
-avoid the repeated DCP checks. The three steps are:
-
-**Step 1.** Extract the compiled problem data using `problem_data()`.
-This returns the low-level solver data, the compilation chain, and
-inverse data needed to reconstruct the solution.
-
-```{r}
-prob_data <- problem_data(prob, solver = "CLARABEL")
-```
-
-**Step 2.** Call the solver directly via `solve_via_data()` on the
-compilation chain. This bypasses DCP verification entirely.
-
-```{r}
+```{r direct}
+value(gamma_f) <- 1
+prob_data <- problem_data(prob_factor, solver = "CLARABEL")
 solver_output <- solve_via_data(prob_data$chain, prob_data$data,
                                 warm_start = FALSE, verbose = FALSE,
                                 solver_opts = list())
-```
-
-**Step 3.** Unpack the solver results back into the problem's
-variables using `problem_unpack_results()`. This reverses the
-compilation chain and populates `value(beta)` etc.
-
-```{r}
-problem_unpack_results(prob, solver_output,
-                       prob_data$chain, prob_data$inverse_data)
-```
-
-## Profile the Direct Call
-
-We can profile this direct call now.
-
-```{r}
-profvis({
-    beta <- Variable(m)
-    obj <- Minimize(0.5 * sum((y - beta)^2) + lambda * sum(pos(diff(beta))))
-    prob <- Problem(obj)
-    prob_data <- problem_data(prob, solver = "CLARABEL")
-    solver_output <- solve_via_data(prob_data$chain, prob_data$data,
-                                    warm_start = FALSE, verbose = FALSE,
-                                    solver_opts = list())
-    problem_unpack_results(prob, solver_output,
-                           prob_data$chain, prob_data$inverse_data)
-})
-```
-
-## Same Answer?
-
-Of course, we should also verify that the results obtained in both
-cases are the same.
-
-```{r}
-identical(betaHat, value(beta))
+invisible(problem_unpack_results(prob_factor, solver_output,
+                                 prob_data$chain, prob_data$inverse_data))
+status(prob_factor)
+value(prob_factor)
 ```
 
 ## Session Info

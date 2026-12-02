@@ -5,7 +5,7 @@ categories: []
 tags: []
 params:
   mode: ignore
-  testdata_dir: test_data/1.9.3-1
+  testdata_dir: test_data/1.9.4
   data_dir: miqp
 ---
 

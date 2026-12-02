@@ -12,10 +12,19 @@ static/test_data/
   1.9.2/    65 documents   CVXR 1.9.2 + clarabel 0.11.3   (2026-08-22)
   1.9.3/    65 documents   CVXR 1.9.3 + clarabel 0.11.3   (2026-10-14)
   1.9.3-1/  83 .RDS        CVXR 1.9.3-1 + clarabel 0.11.3 + scs 3.3.1   (2026-11-23)
+  1.9.4/    84 .RDS        CVXR 1.9.4 + clarabel 0.11.3 + scs 3.3.2     (2026-12-02)
 ```
 
-`1.9.3-1/` is the set the documents check against: every `.qmd` carries
-`testdata_dir: test_data/1.9.3-1` as of 2026-11-24. It holds the same 83 `.RDS`
+`1.9.4/` is the set the documents check against: every `.qmd` carries
+`testdata_dir: test_data/1.9.4` as of 2026-12-02. A save pass on 2026-12-02
+under the CVXR 1.9.4 release candidate, clarabel 0.11.3, scs 3.3.2, Uno 2.9.2-2
+and sparsediff 0.10.0 wrote 83 files for 72 of the 73 documents. The 73rd,
+`examples/solvers/speed.qmd`, was then rewritten, and saved `speed/speed.RDS`
+under the same libraries. A `test` pass against the whole set renders 73/73
+clean. The differences from `1.9.3-1/` are at the end of this file.
+
+`1.9.3-1/` was the set the documents checked against from 2026-11-24 to
+2026-12-02. It holds the same 83 `.RDS`
 names as `1.9.3/`. A save pass on 2026-11-23 under the CVXR 1.9.3-1 release
 candidate, clarabel 0.11.3, scs 3.3.1 and Uno 2.9.2-2 wrote 72 of the 73
 documents. Two followed on 2026-11-24:
@@ -31,8 +40,8 @@ documents. Two followed on 2026-11-24:
   GUROBI's 25.6092300021, and `x` within 4e-8 of integers, outside the
   document's 1e-10.
 
-Test renders of those two documents against `1.9.3-1/` pass. A full `test`
-pass against the whole set has not been run yet.
+Test renders of those two documents against `1.9.3-1/` pass, and a full `test`
+pass against the whole set rendered 73/73 clean under scs 3.3.1 (2026-11-24).
 
 `1.9.3/` was the set the documents checked against from 2026-10-14 to
 2026-11-24. It holds the same 83 `.RDS`
@@ -171,6 +180,30 @@ documents' 1e-10 comparisons:
 * `miqp/miqp.RDS`: the move to SCIP, above.
 * `dnlp_tutorial/duals.RDS` and `quadform.RDS`: 8e-16 and 3e-11, within the
   documents' tolerances.
+
+`1.9.3-1` → `1.9.4` differs in 12 of 83 files (127 of 497 values), and `1.9.4/`
+adds one file:
+
+* 9 files of the 8 documents that solve with SCS: antenna-array, clock-mesh,
+  nonneg-matrix-fact, tv-inpainting (2 files), sdp, concave-fractional,
+  log-concave and sparse-inverse-covariance-estimation. This is scs 3.3.2,
+  which CVXR 1.9.4 requires: under scs 3.3.2, the CVXR 1.9.3-1 release
+  candidate failed the same 8 documents with the same differences
+  (2026-11-24). The largest are in clock-mesh, 0.072 in an area (5e-3
+  relative), and in log-concave, 7.8e-4 in a pmf entry.
+* near-isotonic-and-near-convex-regression (1.7e-4), svm (3.2e-7) and
+  rank-one-nmf (6.4e-9). CVXR 1.9.4 no longer adds a redundant sign constraint
+  for each element of a `max_elemwise()` or `min_elemwise()` of known sign,
+  such as `pos()` and the hinge loss, as in CVXPY. The solvers receive smaller
+  problems (near-isotonic: 495 inequality rows become 330; svm: 3040 rows
+  become 2040; rank-one-nmf: 61 become 52), and their results move. Traced
+  build by build, these three files change with that fix (CVXR commit
+  `7a254a6b`) and with no other change between 1.9.3-1 and 1.9.4. The svm
+  document asserts only its training and test errors, which do not change,
+  so it passes against either set.
+* `speed/speed.RDS` is new: `examples/solvers/speed.qmd` was rewritten for
+  1.9.4, as a portfolio frontier profiled three ways, and now saves its
+  results.
 
 The measurements, and the analysis of each difference, are recorded in the CVXR
 development repository at `notes/docs_regression_baselines.md` and
