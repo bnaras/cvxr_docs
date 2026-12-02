@@ -228,11 +228,12 @@ problem keeps the backend of its first compilation for a solver. See
 3. `problem_unpack_results()` inverts the compilation and fills in
    the values of the variables.
 
-They let you inspect or change what the solver receives, or call the
-solver yourself. They do not skip the compilation: `problem_data()`
-compiles the problem as `psolve()` does. With a DPP problem, only the
-first compilation does the work; later calls fill in the current
-values of the parameters. For the factor model at $\gamma = 1$:
+In early versions of `CVXR`, calling these steps directly was faster
+than `psolve()`, which compiled the problem again at every call.
+`psolve()` now runs the same three steps on the same cached
+compilation, so calling all three yourself saves nothing. Their use
+is access: to see or change the data the solver receives, or to call
+the solver yourself. For the factor model at $\gamma = 1$:
 
 ```{r direct}
 value(gamma_f) <- 1
@@ -245,6 +246,34 @@ invisible(problem_unpack_results(prob_factor, solver_output,
 status(prob_factor)
 value(prob_factor)
 ```
+
+The one step that can be left out is the last: when the solver's own
+output is all you need, such as its status or its raw solution,
+`problem_unpack_results()` need not run. Profiling the three steps over
+a finer frontier, 100 values of $\gamma$ sampled every 5 milliseconds,
+shows what that saves on this problem:
+
+```{r direct-profile}
+gammas_fine <- 10^seq(-2, 3, length.out = 100)
+profvis({
+    for (i in seq_along(gammas_fine)) {
+        value(gamma_f) <- gammas_fine[i]
+        prob_data <- problem_data(prob_factor, solver = "CLARABEL")
+        solver_output <- solve_via_data(prob_data$chain, prob_data$data,
+                                        warm_start = FALSE, verbose = FALSE,
+                                        solver_opts = list())
+        problem_unpack_results(prob_factor, solver_output,
+                               prob_data$chain, prob_data$inverse_data)
+    }
+}, interval = 0.005)
+```
+
+The saving is the bar for `problem_unpack_results`: a small part of
+each solve here, where Clarabel's work under `solve_via_data`
+dominates. The bar for `problem_data` is smaller still: the problem is
+compiled already, and only the new $\gamma$ is filled in. On a small
+problem, where the solver takes a millisecond or two, unpacking is a
+larger part of the time, and leaving it out saves more.
 
 ## Session Info
 
