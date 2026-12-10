@@ -332,6 +332,45 @@ knitr::kable(cplex_params,
 
 Note: CPLEX requires a license (free academic licenses are available).
 
+### MOREAU
+
+The settings available for `MOREAU` are documented in the `moreau`
+package, under `?moreau::moreau_control` and
+`?moreau::moreau_ipm_control`. The interior-point tolerances sit in a
+nested list, `ipm_settings`, so the three standard tolerances map into
+it.
+
+```{r, echo = FALSE}
+moreau_params <- tibble::tibble(
+                    Standard = c("verbose", "reltol", "abstol", "feastol", "num_iter"),
+                    MOREAU = c("verbose", "ipm_settings$tol_gap_rel",
+                               "ipm_settings$tol_gap_abs", "ipm_settings$tol_feas",
+                               "max_iter"),
+                    Value = c("FALSE", "1e-08", "1e-08", "1e-08", "200")
+                )
+knitr::kable(moreau_params,
+             caption = "Default CVXR-MOREAU parameter mappings",
+             format = "html") |>
+    kable_styling("striped") |>
+    column_spec(2:3, background = "#ececec")
+```
+
+```{r}
+#| message: false
+x <- Variable(1)
+obj <- Minimize(x)
+prob <- Problem(obj, list(x >= 0))
+
+# Using standard parameter names
+result  <- psolve(prob, solver = "MOREAU", feastol = 1e-6, verbose = FALSE)
+check_solver_status(prob)
+
+# Using solver-specific names (equivalent); the tolerances go in ipm_settings
+result  <- psolve(prob, solver = "MOREAU", ipm_settings = list(tol_feas = 1e-6),
+                  verbose = FALSE)
+check_solver_status(prob)
+```
+
 ## Session Info
 
 ```{r, echo = FALSE}

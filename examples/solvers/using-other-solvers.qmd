@@ -17,7 +17,7 @@ library(kableExtra)
 
 ## Introduction
 
-`CVXR` supports 15 conic and quadratic-program solvers, including several
+`CVXR` supports 16 conic and quadratic-program solvers, including several
 open-source solvers and optional commercial ones, plus two nonlinear-programming
 (NLP) solvers for disciplined nonlinear programs.
 
@@ -42,6 +42,12 @@ open-source solvers and optional commercial ones, plus two nonlinear-programming
 - [SCIP](https://www.scipopt.org/), for (mixed-integer) LP, QP, and
   second-order cone programs. Free for academic and
   non-commercial use; installed from r-universe.
+- [Moreau](https://github.com/moreau-project/moreau), an interior-point
+  solver for linear, quadratic, second-order cone, semidefinite,
+  exponential cone and power cone programs; it takes a quadratic
+  objective directly. Use it with `solver = "MOREAU"`. The R package
+  `moreau` is installed from r-universe:
+  `install.packages("moreau", repos = c("https://bnaras.r-universe.dev", "https://cloud.r-project.org"))`.
 
 ### Commercial Solvers
 
