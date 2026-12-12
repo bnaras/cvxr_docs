@@ -24,7 +24,7 @@ if (params$mode == "test") {
 library(CVXR)
 ## We restrict ourselves to solvers on CRAN
 library(ggplot2)
-library(boot)
+library(bcaboot)
 source(here::here("_check_status.R"))
 ```
 
@@ -51,54 +51,90 @@ data(cdiac)
 str(cdiac)
 ```
 
-Since we plan to fit the regression and also get some idea of the
-standard errors, we write a function that computes the fit for use in
-bootstrapping. We directly call the solver in this instance, to save
-computational time in bootstrapping. For more on this, see [Getting
-Faster Results](/cvxr_examples/speed/).
+We want confidence bands as well as the fit, and will get them from
+the bootstrap, which repeats the fit thousands of times. So we write
+the problem once, with the response $y$ a `Parameter`: `CVXR` compiles
+the problem at the first solve, and every later fit only fills in a
+new response. For more on this, see [Getting Faster
+Results](../solvers/speed.qmd).
 
 ```{r}
-neariso_fit <- function(y, lambda) {
-    m <- length(y)
-    beta <- Variable(m)
-    obj <- 0.5 * sum((y - beta)^2) + lambda * sum(pos(-diff(beta)))
-    prob <- Problem(Minimize(obj))
-    psolve(prob)
-    check_solver_status(prob)
-    value(beta)
+m <- nrow(cdiac)
+lambda <- 0.44
+y <- Parameter(m)
+beta <- Variable(m)
+obj <- 0.5 * sum((y - beta)^2) + lambda * sum(pos(-diff(beta)))
+prob_neariso <- Problem(Minimize(obj))
+
+neariso_fit <- function(response) {
+    value(y) <- response
+    psolve(prob_neariso)
+    check_solver_status(prob_neariso)
+    as.numeric(value(beta))
 }
 ```
 The `pos` atom evaluates $x_+$ elementwise on the input expression.
 
-The `boot` library provides all the tools for bootstrapping but
-requires a statistic function that takes particular arguments: a data
-frame, followed by the bootstrap indices and any other arguments
-($\lambda$ for instance). This is shown below.
-
-_NOTE_ In what follows, we use a very small number of bootstrap
-samples as the fits are time consuming.
+For the bands we use the bias-corrected and accelerated (BCa)
+bootstrap intervals of the
+[`bcaboot`](https://cran.r-project.org/package=bcaboot) package
+[@EfronNarasimhan:2020]. Its function `bcajack2()` accepts bootstrap
+replications computed beforehand, as a list of three components: `Y`,
+a matrix with a row for each bootstrap sample, counting how many times
+each observation was drawn; `tt`, the statistic on each bootstrap
+sample; and `t0`, the statistic on the data. That suits us: the
+statistic of `bcajack2()` is a scalar and we need an interval for
+every year, so we compute the bootstrap fits once and use them for all
+the years. The function below does that for any of our fits.
 
 ```{r}
-neariso_fit_stat <- function(data, index, lambda) {
-    sample <- data[index,]                  # Bootstrap sample of rows
-    sample <- sample[order(sample$year),]   # Order ascending by year
-    neariso_fit(sample$annual, lambda)
+boot_fits <- function(fit, B) {
+    n <- nrow(cdiac)
+    ## Each row of index is a bootstrap sample of the rows of cdiac
+    index <- matrix(sample.int(n, n * B, replace = TRUE), nrow = B)
+    list(Y = t(apply(index, 1, tabulate, nbins = n)),
+         ## sort() orders a sample ascending by year
+         tt = t(apply(index, 1, function(i) fit(cdiac$annual[sort(i)]))),
+         t0 = fit(cdiac$annual))
 }
 ```
 
+A fit takes a few milliseconds, so we can afford $B = 2000$ bootstrap
+samples.
+
 ```{r}
 set.seed(123)
-boot.neariso <- boot(data = cdiac, statistic = neariso_fit_stat, R = 10, lambda = 0.44)
+boot.neariso <- boot_fits(neariso_fit, B = 2000)
+```
 
-ci.neariso <- t(sapply(seq_len(nrow(cdiac)),
-                            function(i) boot.ci(boot.out = boot.neariso, conf = 0.95,
-                                                type = "norm", index = i)$normal[-1]))
-data.neariso <- data.frame(year = cdiac$year, annual = cdiac$annual, est = boot.neariso$t0,
-                              lower = ci.neariso[, 1], upper = ci.neariso[, 2])
+Next, we call `bcajack2()` for each year and keep its 95\% limits.
+With `K = 1` it also makes one jackknife estimate of the Monte Carlo
+error of each limit, its column `jacksd`: the standard deviation of
+the limit over repetitions of the $B$ bootstrap samples.
+
+```{r}
+bca_band <- function(boot) {
+    limits <- t(sapply(seq_along(boot$t0), function(i) {
+        bca <- bcajack2(B = list(Y = boot$Y, tt = boot$tt[, i], t0 = boot$t0[i]),
+                        alpha = 0.025, K = 1, verbose = FALSE)
+        bca$lims[c("0.025", "0.975"), c("bca", "jacksd")]
+    }))
+    data.frame(year = cdiac$year, annual = cdiac$annual, est = boot$t0,
+               lower = limits[, 1], upper = limits[, 2],
+               lower_sd = limits[, 3], upper_sd = limits[, 4])
+}
+data.neariso <- bca_band(boot.neariso)
+```
+
+With $B = 2000$, the Monte Carlo error of a limit is, for most years,
+a few percent of the width of its interval:
+
+```{r}
+summary(with(data.neariso, pmax(lower_sd, upper_sd) / (upper - lower)))
 ```
 
 We can now plot the fit and confidence bands for the near isotonic
-fit. 
+fit.
 
 ```{r}
 (plot.neariso <- ggplot(data = data.neariso) +
@@ -127,36 +163,24 @@ the only change necessary is the penalty line: replacing `diff(x)` by
 `diff(x, differences = 2)`.
 
 ```{r}
-nearconvex_fit <- function(y, lambda) {
-    m <- length(y)
-    beta <- Variable(m)
-    obj <- 0.5 * sum((y - beta)^2) + lambda * sum(pos(-diff(beta, differences = 2)))
-    prob <- Problem(Minimize(obj))
-    psolve(prob)
-    check_solver_status(prob)
-    value(beta)
-}
+obj <- 0.5 * sum((y - beta)^2) + lambda * sum(pos(-diff(beta, differences = 2)))
+prob_nearconvex <- Problem(Minimize(obj))
 
-nearconvex_fit_stat <- function(data, index, lambda) {
-    sample <- data[index,]                  # Bootstrap sample of rows
-    sample <- sample[order(sample$year),]   # Order ascending by year
-    nearconvex_fit(sample$annual, lambda)
+nearconvex_fit <- function(response) {
+    value(y) <- response
+    psolve(prob_nearconvex)
+    check_solver_status(prob_nearconvex)
+    as.numeric(value(beta))
 }
 
 set.seed(987)
-boot.nearconvex <- boot(data = cdiac, statistic = nearconvex_fit_stat, R = 5, lambda = 0.44)
-
-ci.nearconvex <- t(sapply(seq_len(nrow(cdiac)),
-                          function(i) boot.ci(boot.out = boot.nearconvex, conf = 0.95,
-                                              type = "norm", index = i)$normal[-1]))
-data.nearconvex <- data.frame(year = cdiac$year, annual = cdiac$annual, est = boot.nearconvex$t0,
-                              lower = ci.nearconvex[, 1], upper = ci.nearconvex[, 2])
-
+boot.nearconvex <- boot_fits(nearconvex_fit, B = 2000)
+data.nearconvex <- bca_band(boot.nearconvex)
 ```
 
 The resulting curve for the near convex fit is depicted below with
-95\% confidence bands generated from $R = 5$ samples. Note the jagged
-staircase pattern has been smoothed out. 
+95\% confidence bands generated from $B = 2000$ samples. Note the jagged
+staircase pattern has been smoothed out.
 
 
 ```{r}

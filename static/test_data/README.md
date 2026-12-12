@@ -205,6 +205,16 @@ adds one file:
   1.9.4, as a portfolio frontier profiled three ways, and now saves its
   results.
 
+`near-iso-regression/near-iso-regression.RDS` was saved again on 2026-12-11,
+when `examples/regression/near-isotonic-and-near-convex-regression.qmd` was
+rewritten: 2000 bootstrap samples for each fit, where it had 10 and 5, and BCa
+limits from bcaboot 0.2-3, where it had normal limits from boot. The file now
+also holds the Monte Carlo error of each limit (`lower_sd`, `upper_sd`), so it
+is no longer comparable with the file of the same name in the earlier sets.
+Saved under CVXR 1.9.4 and osqp 1.0.0, the solver `CVXR` selects for this
+document. Test renders of the document against it pass under CVXR 1.9.4 and
+under development CVXR 1.9.4.9103.
+
 The measurements, and the analysis of each difference, are recorded in the CVXR
 development repository at `notes/docs_regression_baselines.md` and
 `notes/docs_baseline_diff_1.9.1_vs_1.9.2.md` — not repeated here, so there is
